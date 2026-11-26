@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My AI Agent · 工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar" id="sidebar" aria-label="工作区和会话">
+    <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>My AI Agent</div>
+    <button id="new-session" class="new-session" type="button">＋ 新建会话</button>
+    <div class="sidebar-heading"><h2>工作区</h2><button id="add-workspace" class="icon-button" type="button" aria-label="添加工作区" title="添加工作区">＋</button></div>
+    <div class="workspaces" id="workspaces"></div>
+    <footer class="sidebar-footer"><span></span>本机运行</footer>
+  </aside>
+  <main>
+    <header class="topbar">
+      <button id="toggle-sidebar" class="icon-button toggle-sidebar" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="打开工作区">☰</button>
+      <div class="crumbs"><span id="workspace-label">工作区</span><span aria-hidden="true">/</span><strong id="session-title">新会话</strong></div>
+      <button id="compact" class="quiet-button" type="button" disabled>压缩上下文</button>
+    </header>
+    <div class="transcript" id="transcript" tabindex="0" aria-label="对话记录"><div class="conversation" id="conversation"></div></div>
+    <div class="composer-area">
+      <div class="notice" id="notice" role="status" hidden></div>
+      <form id="composer" class="composer">
+        <label class="sr-only" for="prompt">任务</label>
+        <textarea id="prompt" rows="2" placeholder="输入任务，Enter 发送，Shift + Enter 换行" required disabled></textarea>
+        <div class="composer-footer"><span class="model" id="model"></span><div class="actions">
+          <button id="stop" class="stop-button" type="button" hidden>■ 停止</button>
+          <button id="send" class="send-button" type="submit" disabled>发送</button>
+        </div></div>
+      </form>
+    </div>
+  </main>
+  <dialog id="workspace-dialog" aria-labelledby="dialog-title">
+    <form id="workspace-form">
+      <h2 id="dialog-title">添加工作区</h2>
+      <label for="workspace-path">本机目录路径</label>
+      <input id="workspace-path" type="text" placeholder="E:\work\你的项目" required autocomplete="off">
+      <p id="workspace-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button id="close-workspace" class="quiet-button" type="button">取消</button><button class="send-button" type="submit">添加</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

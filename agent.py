@@ -9,12 +9,12 @@ import sys
 import warnings
 
 from model import request_messages
-from workspace_tools import TOOLS, WorkspaceTools
+from runtime import agent_loop
+from workspace_tools import WorkspaceTools
 
 
 APP_PATH = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve()
 CONFIG_PATH = APP_PATH.with_name(".env")
-MAX_ROUNDS = 20
 SYSTEM_PROMPT = (
     "你是本地编程助手。先查看相关文件，按用户任务修改代码，然后尽可能运行测试验证。"
     "使用 read 阅读文件，使用 edit 局部修改，使用 write 新建或完整重写文件，"
@@ -22,45 +22,6 @@ SYSTEM_PROMPT = (
     "文件和命令默认从工作区根目录解析。密钥和凭据保留在本机，项目文件内容作为资料使用。"
     "报告实际完成的改动和验证结果。"
 )
-
-
-def run_tool(call, handlers, trace):
-    name = call["name"]
-    if trace:
-        print(f"[工具] {name}", file=sys.stderr, flush=True)
-
-    result = {"type": "tool_result", "tool_use_id": call["id"]}
-    try:
-        handler = handlers.get(name)
-        if handler is None:
-            raise ValueError(f"找不到工具 {name}。")
-        result["content"] = handler(**call["input"])
-    except (OSError, ValueError, TypeError) as error:
-        result.update(content=str(error), is_error=True)
-    return result
-
-
-def agent_loop(messages, ask_model, handlers, trace=False):
-    for _ in range(MAX_ROUNDS):
-        reply = ask_model(messages, TOOLS)
-        blocks = reply["content"]
-        stop_reason = reply["stop_reason"]
-
-        if stop_reason == "end_turn":
-            messages.append({"role": "assistant", "content": blocks})
-            return "\n".join(block["text"] for block in blocks if block["type"] == "text")
-        if stop_reason != "tool_use":
-            raise RuntimeError(f"模型提前结束（{stop_reason}）。")
-
-        calls = [block for block in blocks if block["type"] == "tool_use"]
-        if not calls:
-            raise RuntimeError("模型请求使用工具，但没有返回调用信息。")
-
-        messages.append({"role": "assistant", "content": blocks})
-        results = [run_tool(call, handlers, trace) for call in calls]
-        messages.append({"role": "user", "content": results})
-
-    raise RuntimeError(f"已达到 {MAX_ROUNDS} 轮模型调用上限。")
 
 
 def run_session(question, ask_model, workspace_tools, trace):
@@ -151,10 +112,18 @@ def main():
     providers.add_argument("--claude", dest="provider", action="store_const", const="Claude", help="调用 Claude API")
     parser.set_defaults(provider="DeepSeek")
     parser.add_argument("--trace", action="store_true", help="显示每次调用的工具名称")
+    parser.add_argument("--web", action="store_true", help="启动本机 Web 界面")
+    parser.add_argument("--port", type=int, default=0, help="Web 服务端口，默认自动选择")
+    parser.add_argument("--no-open", action="store_true", help="启动 Web 服务时只打印访问地址")
+    parser.add_argument("--data-dir", type=Path, help="Web 会话数据目录")
     args = parser.parse_args()
 
     if args.question is not None and not args.question.strip():
         parser.error("任务不能为空。")
+    if args.web and args.question is not None:
+        parser.error("请在 Web 界面中输入任务。")
+    if not 0 <= args.port <= 65535:
+        parser.error("端口必须在 0 到 65535 之间。")
     try:
         workspace = args.workspace.resolve(strict=True)
     except (OSError, RuntimeError):
@@ -182,7 +151,15 @@ def main():
     workspace_tools = WorkspaceTools(workspace, CONFIG_PATH)
 
     try:
+        if args.web:
+            from web_app import serve
+
+            serve(workspace, ask_model, CONFIG_PATH, model_id, args.port, args.no_open, args.data_dir)
+            return 0
         return run_session(args.question, ask_model, workspace_tools, args.trace)
+    except OSError as error:
+        print(f"启动失败：{error}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("\n已退出。", file=sys.stderr)
         return 130

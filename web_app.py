@@ -1,0 +1,314 @@
+"""Loopback-only Web UI for the local agent."""
+
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+import os
+from pathlib import Path
+from secrets import compare_digest, token_urlsafe
+import sqlite3
+from threading import Condition, Lock, Thread, Timer
+from time import monotonic
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+import webbrowser
+
+from runtime import Cancellation, Cancelled, agent_loop
+from session_store import SessionStore, compact_context, context_messages
+from workspace_tools import WorkspaceTools
+
+
+ASSETS = Path(__file__).resolve().parent
+STATIC = {"/": ("web_ui.html", "text/html"), "/style.css": ("web_ui.css", "text/css"),
+          "/app.js": ("web_ui.js", "text/javascript")}
+POLICY = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+
+
+class Conflict(Exception):
+    pass
+
+
+class Run:
+    def __init__(self, workspace):
+        self.id = uuid4().hex
+        self.workspace = workspace
+        self.cancel = Cancellation()
+        self.events = []
+        self.done = False
+        self.changed = Condition()
+
+    def emit(self, kind, **fields):
+        with self.changed:
+            self.events.append({"type": kind, **fields})
+            if kind == "done":
+                self.done = True
+            self.changed.notify_all()
+
+    def read(self, offset):
+        with self.changed:
+            self.changed.wait_for(lambda: len(self.events) > offset or self.done, timeout=5)
+            return self.events[offset:], self.done
+
+
+class WebAgent:
+    def __init__(self, store, workspace, ask_model, config_path, model_id):
+        self.store = store
+        self.default_workspace = store.add_workspace(workspace)
+        self.ask_model = ask_model
+        self.config_path = config_path
+        self.model_id = model_id
+        self.token = token_urlsafe(32)
+        self.runs = {}
+        self.lock = Lock()
+        self.closing = False
+
+    def session_view(self, session_id):
+        with self.lock:
+            session = self.store.get(session_id)
+            run = self.runs.get(session_id)
+            session["run"] = run.id if run and not run.done else None
+        if session["status"] == "running" and session["run"] is None:
+            session["status"] = "interrupted"
+        for message in session["messages"]:
+            if isinstance(message["content"], list):
+                message["content"] = [block for block in message["content"]
+                                      if block["type"] in {"text", "tool_use", "tool_result"}]
+        session.pop("summary")
+        return session
+
+    def start(self, session_id, question, compact=False):
+        with self.lock:
+            if self.closing:
+                raise Conflict("应用正准备关闭。")
+            session = self.store.get(session_id)
+            workspace = Path(session["workspace"]).resolve(strict=True)
+            if not workspace.is_dir():
+                raise ValueError("工作区目录已不可用。")
+            if any(run.workspace == workspace and not run.done for run in self.runs.values()):
+                raise Conflict("该工作区已有任务在运行，请等待结束或先停止任务。")
+            run = Run(workspace)
+            if question:
+                if not session["messages"]:
+                    session["title"] = " ".join(question.split())[:48]
+                session["messages"].append({"role": "user", "content": question})
+            session.update(status="running", error="")
+            self.store.save(session)
+            self.runs[session_id] = run
+            Thread(target=self.execute, args=(session, run, compact), daemon=True).start()
+        return run.id
+
+    def execute(self, session, run, compact):
+        def save():
+            self.store.save(session)
+
+        def prepare(_):
+            compact_context(session, self.ask_model, run.emit, run.cancel, save)
+            return context_messages(session)
+
+        def checkpoint():
+            save()
+            run.emit("checkpoint")
+
+        try:
+            if compact:
+                compact_context(session, self.ask_model, run.emit, run.cancel, save, force=True)
+            else:
+                tools = WorkspaceTools(run.workspace, self.config_path, run.cancel)
+                agent_loop(session["messages"], self.ask_model, tools.handlers, emit=run.emit,
+                           cancel=run.cancel, prepare=prepare, checkpoint=checkpoint)
+            run.cancel.check()
+            session["status"] = "ready"
+        except Cancelled:
+            session["status"] = "cancelled"
+        except (RuntimeError, OSError, ValueError) as error:
+            session.update(status="error", error=str(error))
+        except Exception:
+            logging.exception("Web agent run failed")
+            session.update(status="error", error="运行失败，请检查本机日志或重新发起任务。")
+        finally:
+            detail = session["error"]
+            try:
+                save()
+            except (OSError, sqlite3.Error):
+                detail = "会话保存失败，请检查本地存储。"
+            run.emit("done", status=session["status"], detail=detail)
+
+    def get_run(self, session_id, run_id):
+        with self.lock:
+            run = self.runs.get(session_id)
+            if run is None or run.id != run_id:
+                raise KeyError("找不到此任务。")
+            return run
+
+    def close(self):
+        with self.lock:
+            self.closing = True
+            runs = [run for run in self.runs.values() if not run.done]
+        for run in runs:
+            run.cancel.cancel()
+        deadline = monotonic() + 5
+        for run in runs:
+            with run.changed:
+                run.changed.wait_for(lambda: run.done, timeout=max(0, deadline - monotonic()))
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        self.handle_request()
+
+    def do_POST(self):
+        self.handle_request()
+
+    def handle_request(self):
+        if self.headers.get("Host") != self.server.address:
+            self.json_response({"error": "无效的本机地址。"}, 403)
+            return
+        origin = self.headers.get("Origin")
+        if origin and origin != self.server.url:
+            self.json_response({"error": "请求来源无效。"}, 403)
+            return
+        parsed = urlsplit(self.path)
+        if self.command == "GET" and parsed.path in STATIC:
+            name, kind = STATIC[parsed.path]
+            self.write_response((ASSETS / name).read_bytes(), kind)
+            return
+        if not compare_digest(self.headers.get("X-Local-Token", "").encode(), self.server.app.token.encode()):
+            self.json_response({"error": "请从启动时显示的地址打开 Web 应用。"}, 403)
+            return
+        try:
+            self.api(parsed)
+        except KeyError as error:
+            self.json_response({"error": error.args[0]}, 404)
+        except Conflict as error:
+            self.json_response({"error": str(error)}, 409)
+        except (ValueError, TypeError, OSError) as error:
+            self.json_response({"error": str(error)}, 400)
+        except sqlite3.Error:
+            self.json_response({"error": "无法读写本地会话数据库。"}, 500)
+
+    def body(self):
+        if self.headers.get_content_type() != "application/json":
+            raise ValueError("需要 JSON 请求。")
+        size = int(self.headers.get("Content-Length", "0"))
+        if not 0 < size <= 262_144:
+            raise ValueError("请求大小无效。")
+        value = json.loads(self.rfile.read(size))
+        if not isinstance(value, dict):
+            raise ValueError("请求格式无效。")
+        return value
+
+    def api(self, parsed):
+        app = self.server.app
+        path = parsed.path.split("/")[1:]
+        if self.command == "GET" and path == ["api", "state"]:
+            self.json_response({**app.store.list(), "defaultWorkspace": app.default_workspace, "model": app.model_id})
+        elif self.command == "POST" and path == ["api", "workspaces"]:
+            path_value = self.body().get("path")
+            if not isinstance(path_value, str) or not path_value.strip():
+                raise ValueError("请输入工作区目录。")
+            self.json_response({"path": app.store.add_workspace(path_value.strip())}, 201)
+        elif self.command == "POST" and path == ["api", "sessions"]:
+            self.json_response(app.store.create(self.body().get("workspace")), 201)
+        elif len(path) >= 3 and path[:2] == ["api", "sessions"]:
+            self.session_api(app, path[2], path[3:], parse_qs(parsed.query))
+        else:
+            raise KeyError("找不到此接口。")
+
+    def session_api(self, app, session_id, action, query):
+        if self.command == "GET" and not action:
+            self.json_response(app.session_view(session_id))
+        elif self.command == "POST" and action == ["send"]:
+            question = self.body().get("text")
+            if not isinstance(question, str) or not question.strip():
+                raise ValueError("请输入任务。")
+            self.json_response({"run": app.start(session_id, question.strip())}, 202)
+        elif self.command == "POST" and action == ["compact"]:
+            self.json_response({"run": app.start(session_id, None, compact=True)}, 202)
+        elif self.command == "POST" and action == ["cancel"]:
+            app.get_run(session_id, self.body().get("run")).cancel.cancel()
+            self.json_response({"ok": True})
+        elif self.command == "GET" and action == ["events"]:
+            run = app.get_run(session_id, query.get("run", [""])[0])
+            self.events(run, max(0, int(query.get("after", ["0"])[0])))
+        else:
+            raise KeyError("找不到此接口。")
+
+    def events(self, run, offset):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            while True:
+                events, done = run.read(offset)
+                for event in events:
+                    offset += 1
+                    self.wfile.write((json.dumps({**event, "seq": offset}, ensure_ascii=False) + "\n").encode())
+                if not events:
+                    self.wfile.write(b"\n")
+                self.wfile.flush()
+                if done:
+                    return
+        except OSError:
+            return
+
+    def json_response(self, value, status=200):
+        self.write_response(json.dumps(value, ensure_ascii=False).encode(), "application/json", status)
+
+    def write_response(self, body, kind, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", f"{kind}; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", POLICY)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@contextmanager
+def instance_lock(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "web.lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as error:
+                raise OSError("这个会话目录已由另一个 Web 实例使用。") from error
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                raise OSError("这个会话目录已由另一个 Web 实例使用。") from error
+        yield
+
+
+def serve(workspace, ask_model, config_path, model_id, port, no_open, data_dir):
+    if data_dir is None:
+        data_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "MyAIAgent"
+    with instance_lock(data_dir), ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
+        app = WebAgent(SessionStore(data_dir), workspace, ask_model, config_path, model_id)
+        server.app = app
+        server.address = f"127.0.0.1:{server.server_port}"
+        server.url = f"http://{server.address}"
+        launch = f"{server.url}/#{app.token}"
+        print(f"Web 工作台 {launch}", flush=True)
+        if not no_open:
+            opener = Timer(0.2, webbrowser.open, args=(launch,))
+            opener.daemon = True
+            opener.start()
+        try:
+            server.serve_forever()
+        finally:
+            app.close()

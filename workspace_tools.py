@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 from tempfile import NamedTemporaryFile, TemporaryFile
+from time import monotonic
 
 
 MAX_OUTPUT = 16_000
@@ -57,9 +58,10 @@ TOOLS = [
 
 
 class WorkspaceTools:
-    def __init__(self, workspace, config_path):
+    def __init__(self, workspace, config_path, cancel=None):
         self.workspace = workspace
         self.config_path = config_path.resolve()
+        self.cancel = cancel
         self.handlers = {
             "read": self.read,
             "write": self.write,
@@ -159,19 +161,16 @@ class WorkspaceTools:
         encoded = base64.b64encode(wrapper.encode("utf-16-le")).decode("ascii")
         # File-based capture keeps command output from growing the agent's memory.
         with TemporaryFile() as output:
-            try:
-                result = subprocess.run(
-                    [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encoded],
-                    cwd=self.workspace, env={
-                        key: value for key, value in os.environ.items()
-                        if key.upper() not in {"DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY"}
-                    },
-                    stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                    timeout=timeout_seconds, check=False,
-                )
-                status = f"退出码：{result.returncode}"
-            except subprocess.TimeoutExpired:
-                status = f"执行超时（{timeout_seconds} 秒）"
+            with subprocess.Popen(
+                [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encoded],
+                cwd=self.workspace, env={
+                    key: value for key, value in os.environ.items()
+                    if key.upper() not in {"DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY"}
+                },
+                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            ) as process:
+                status = wait_for_shell(process, timeout_seconds, self.cancel)
             output.seek(0)
             captured = output.read(MAX_OUTPUT + 1)
 
@@ -179,6 +178,34 @@ class WorkspaceTools:
         if len(captured) > MAX_OUTPUT:
             text += "\n［输出已截断］"
         return f"{status}\n{text}" if text else status
+
+
+def wait_for_shell(process, timeout_seconds, cancel):
+    deadline = monotonic() + timeout_seconds
+    try:
+        while process.poll() is None:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return f"执行超时（{timeout_seconds} 秒）"
+            if cancel:
+                cancel.check()
+            try:
+                process.wait(timeout=min(remaining, 0.15) if cancel else remaining)
+            except subprocess.TimeoutExpired:
+                continue
+        return f"退出码：{process.returncode}"
+    finally:
+        if process.poll() is None:
+            try:
+                if os.name == "nt":
+                    taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+                    subprocess.run([str(taskkill), "/PID", str(process.pid), "/T", "/F"], timeout=4,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   creationflags=subprocess.CREATE_NO_WINDOW, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            if process.poll() is None:
+                process.kill()
 
 
 def replace_file(target, content, expected=None):

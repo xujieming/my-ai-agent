@@ -21,6 +21,20 @@ python -X utf8 E:\work\my-ai-agent\agent.py --workspace 'E:\work\你的项目' -
 
 `--claude` 可切换到 Claude，使用 `ANTHROPIC_API_KEY` 和 `ANTHROPIC_MODEL` 配置。
 
+## 本机 Web 工作台
+
+在 PowerShell 中启动。程序会打开浏览器，本地服务仅监听 `127.0.0.1`。使用 `--no-open` 可以只打印访问地址，使用 `--port` 可以指定端口。
+
+```powershell
+python -X utf8 .\agent.py --web --workspace 'E:\work\my-ai-agent-project01'
+```
+
+左侧可添加或选择工作区、创建会话、打开历史继续对话。Web 会话默认存放在 `%LOCALAPPDATA%\MyAIAgent\sessions.sqlite3`，可用 `--data-dir` 指定其他目录。重启后再次打开同一工作区即可看到历史。
+
+回复和工具状态随执行更新。点「停止」可以中止模型请求或当前 PowerShell 命令，已完成的文件操作和工具结果会保留。每个工作区同一时间运行一个任务。
+
+上下文超过约 64,000 个估算 tokens 时，程序会将较早内容总结为摘要并保留最近约 16,000 个 tokens。也可用「压缩上下文」手动整理。原始消息继续显示在会话历史里。
+
 ## Windows 单文件版
 
 分享 `dist/my-ai-agent.exe` 即可。它面向 Windows x64，包含 Python 运行时。接收者可以直接双击，或者在 PowerShell 里指定工作区。
@@ -29,12 +43,14 @@ python -X utf8 E:\work\my-ai-agent\agent.py --workspace 'E:\work\你的项目' -
 .\my-ai-agent.exe --workspace 'C:\你的项目' --trace
 ```
 
+加上 `--web` 可从 exe 打开浏览器工作台。
+
 启动时使用接收者自己的 DeepSeek API 密钥。也可以在 exe 同目录创建一个 `.env`，填入 `DEEPSEEK_API_KEY=自己的密钥`，或设置同名环境变量。单文件不包含本机配置文件。
 
 使用已安装 PyInstaller 的 Windows x64 Python 环境，可以在项目目录重建。
 
 ```powershell
-python -m PyInstaller --onefile --console --noupx --name my-ai-agent --python-option 'X utf8' --distpath dist --workpath .build\work --specpath .build .\agent.py
+python -m PyInstaller --onefile --console --noupx --name my-ai-agent --python-option 'X utf8' --add-data "$PWD\web_ui.html:." --add-data "$PWD\web_ui.css:." --add-data "$PWD\web_ui.js:." --distpath dist --workpath .build\work --specpath .build .\agent.py
 ```
 
 ## 工具
