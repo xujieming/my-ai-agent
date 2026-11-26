@@ -16,6 +16,10 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
+def session_title(question):
+    return " ".join(question.split())[:48]
+
+
 class SessionStore:
     def __init__(self, directory):
         directory.mkdir(parents=True, exist_ok=True)
@@ -29,9 +33,12 @@ class SessionStore:
                     id TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(path),
                     title TEXT NOT NULL, updated TEXT NOT NULL, messages TEXT NOT NULL DEFAULT '[]',
                     summary TEXT NOT NULL DEFAULT '', cutoff INTEGER NOT NULL DEFAULT 0,
-                    status TEXT NOT NULL DEFAULT 'ready', error TEXT NOT NULL DEFAULT ''
+                    status TEXT NOT NULL DEFAULT 'ready', error TEXT NOT NULL DEFAULT '',
+                    title_manually_set INTEGER NOT NULL DEFAULT 0
                 );
             """)
+            if not any(row["name"] == "title_manually_set" for row in db.execute("PRAGMA table_info(sessions)")):
+                db.execute("ALTER TABLE sessions ADD COLUMN title_manually_set INTEGER NOT NULL DEFAULT 0")
 
     def connect(self):
         db = sqlite3.connect(self.file, timeout=5)
@@ -47,6 +54,13 @@ class SessionStore:
             db.execute("INSERT OR IGNORE INTO workspaces VALUES (?, ?)", (str(path), path.name or str(path)))
         return str(path)
 
+    def set_workspace_alias(self, path, alias):
+        name = alias or Path(path).name or path
+        with closing(self.connect()) as db, db:
+            result = db.execute("UPDATE workspaces SET name = ? WHERE path = ?", (name, path))
+            if not result.rowcount:
+                raise KeyError("找不到此工作区。")
+
     def list(self):
         with closing(self.connect()) as db:
             workspaces = [dict(row) for row in db.execute("SELECT * FROM workspaces ORDER BY name COLLATE NOCASE")]
@@ -55,13 +69,15 @@ class SessionStore:
             )]
         return {"workspaces": workspaces, "sessions": sessions}
 
-    def create(self, workspace):
+    def create(self, workspace, question):
         session_id = uuid4().hex
+        messages = json.dumps([{"role": "user", "content": question}], ensure_ascii=False)
         with closing(self.connect()) as db, db:
             if not db.execute("SELECT 1 FROM workspaces WHERE path = ?", (workspace,)).fetchone():
                 raise ValueError("请先添加工作区。")
-            db.execute("INSERT INTO sessions(id, workspace, title, updated) VALUES (?, ?, ?, ?)",
-                       (session_id, workspace, "新会话", now()))
+            db.execute("INSERT INTO sessions(id, workspace, title, updated, messages, status) "
+                       "VALUES (?, ?, ?, ?, ?, 'running')",
+                       (session_id, workspace, session_title(question), now(), messages))
         return self.get(session_id)
 
     def get(self, session_id):
@@ -73,11 +89,36 @@ class SessionStore:
         session["messages"] = json.loads(session["messages"])
         return session
 
-    def save(self, session):
+    def rename(self, session_id, title):
+        title = title.strip() if isinstance(title, str) else ""
+        if not 1 <= len(title) <= 80:
+            raise ValueError("会话名称须为 1 到 80 个字符。")
         with closing(self.connect()) as db, db:
+            result = db.execute("UPDATE sessions SET title = ?, title_manually_set = 1 WHERE id = ?",
+                                (title, session_id))
+            if not result.rowcount:
+                raise KeyError("找不到此会话。")
+        return title
+
+    def delete(self, session_id, *, empty_only):
+        with closing(self.connect()) as db, db:
+            result = db.execute("DELETE FROM sessions WHERE id = ? AND (? = 0 OR messages = '[]')",
+                                (session_id, empty_only))
+            if result.rowcount:
+                return True
+            if db.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone():
+                return False
+            raise KeyError("找不到此会话。")
+
+    def save(self, session, *, initial_title=None):
+        with closing(self.connect()) as db, db:
+            if initial_title is not None:
+                # Only legacy empty sessions can get a first-message title here.
+                db.execute("UPDATE sessions SET title = ? WHERE id = ? AND title_manually_set = 0 AND messages = '[]'",
+                           (initial_title, session["id"]))
             db.execute("""
-                UPDATE sessions SET title=?, updated=?, messages=?, summary=?, cutoff=?, status=?, error=? WHERE id=?
-            """, (session["title"], now(), json.dumps(session["messages"], ensure_ascii=False),
+                UPDATE sessions SET updated=?, messages=?, summary=?, cutoff=?, status=?, error=? WHERE id=?
+            """, (now(), json.dumps(session["messages"], ensure_ascii=False),
                   session["summary"], session["cutoff"], session["status"], session["error"], session["id"]))
 
 

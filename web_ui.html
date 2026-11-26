@@ -43,5 +43,24 @@
       <div class="dialog-actions"><button id="close-workspace" class="quiet-button" type="button">取消</button><button class="send-button" type="submit">添加</button></div>
     </form>
   </dialog>
+  <dialog id="alias-dialog" aria-labelledby="alias-title">
+    <form id="alias-form">
+      <h2 id="alias-title">编辑工作区别名</h2>
+      <p id="alias-workspace-path" class="dialog-path"></p>
+      <label for="workspace-alias">显示名称</label>
+      <input id="workspace-alias" type="text" maxlength="80" placeholder="留空恢复文件夹名" autocomplete="off">
+      <p id="alias-error" class="dialog-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button id="close-alias" class="quiet-button" type="button">取消</button><button class="send-button" type="submit">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="title-dialog" aria-labelledby="title-dialog-heading">
+    <form id="title-form">
+      <h2 id="title-dialog-heading">重命名会话</h2>
+      <label for="title-input">会话名称</label>
+      <input id="title-input" type="text" maxlength="80" required autocomplete="off">
+      <p id="title-error" class="dialog-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button id="close-title" class="quiet-button" type="button">取消</button><button class="send-button" type="submit">保存</button></div>
+    </form>
+  </dialog>
 </body>
 </html>

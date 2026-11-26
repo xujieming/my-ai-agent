@@ -1,67 +1,88 @@
-# 本地编程 Agent
+# My AI Agent
 
-一个使用 DeepSeek 的终端编程 Agent，能读取和修改工作区文件，也能通过 PowerShell 运行项目命令。需要 Python 3.10 或更新版本和 PowerShell，使用 Python 标准库。
+一个面向 Windows 的本地编程 Agent，支持浏览器工作台和 PowerShell 终端。它使用 DeepSeek 或 Claude 理解任务，可以读文件、写文件、局部修改代码并运行 PowerShell 命令。
 
-## 启动
+## 快速开始
 
-程序默认使用 `deepseek-flash`，读取 `agent.py` 同目录下 `.env` 的 `DEEPSEEK_API_KEY`。同名环境变量优先，二者都为空时会在终端提示输入。
+需要 Python 3.10 或更新版本、PowerShell 和 DeepSeek API Key。运行源码只用 Python 标准库。
+
+1. 在 PowerShell 中获取源码。已经下载源码的话，进入包含 `agent.py` 的目录即可。
+
+   ```powershell
+   git clone https://github.com/xujieming/my-ai-agent.git
+   Set-Location .\my-ai-agent
+   ```
+
+2. 在 `agent.py` 同目录创建 UTF-8 文本文件 `.env`，填入自己的 Key。
+
+   ```dotenv
+   DEEPSEEK_API_KEY=你的DeepSeek密钥
+   ```
+
+   程序默认使用 `deepseek-flash`。密钥优先从同名环境变量读取，其次读取 `.env`，也可以在启动时按终端提示输入。
+
+3. 启动 Web 工作台。
+
+   ```powershell
+   python -X utf8 .\agent.py --web
+   ```
+
+   浏览器会自动打开。在输入框试试「查看当前项目结构，告诉我从哪个文件开始读」。默认工作区是启动时所在目录。要操作另一个项目，可以在侧栏点 `＋` 添加目录，或启动时传入 `--workspace` 和目标目录。
+
+## Web 工作台
+
+- **工作区**　点击铅笔可以改显示名称，留空恢复文件夹名。同名工作区会显示各自的路径。历史和工具操作仍关联原目录。
+- **会话**　点击「新建会话」打开空白页，发送第一条消息后才保存到历史。点击历史记录可继续对话。点击会话旁的铅笔可以重命名，任务运行时也可修改。点击 `×` 可删除，有消息的会话需要确认，正在运行的会话要先停止。
+- **运行**　回复和工具状态实时更新。点击「停止」可中止模型请求或正在运行的 PowerShell 命令。停止前已完成的文件修改会保留。同一个工作区一次运行一个任务。
+- **上下文**　对话变长时会自动总结较早的消息，也可以手动点「压缩上下文」。原始聊天记录仍可查看。
+
+Web 服务只监听 `127.0.0.1`，默认自动选端口。用 `--port` 指定端口，或用 `--no-open` 只在终端显示完整访问地址。在启动服务的终端按 `Ctrl+C` 关闭工作台。
+
+## 终端用法
+
+用 `--trace` 在终端查看工具调用。输入 `/exit` 结束交互，或者在命令末尾传入任务，执行一次后退出。
 
 ```powershell
-Set-Location E:\work\my-ai-agent
 python -X utf8 .\agent.py --trace
+python -X utf8 .\agent.py --trace '检查当前 Git 分支和未提交的改动。'
 ```
 
-启动后直接输入任务，可以在同一会话里追问。输入 `/exit` 结束。会话历史保存在本次进程的内存里。`--trace` 显示工具调用和模型重试。DeepSeek 输出被截断时，会提高输出上限并重试当前模型请求。
+Web 和终端都可用 `--claude` 切换模型服务。请在 `.env` 或环境变量中设置 `ANTHROPIC_API_KEY` 和 `ANTHROPIC_MODEL`。
 
-用 `--workspace` 指定另一个项目。省略时操作当前目录。把任务作为最后一个参数传入，可以执行一次后退出。
+## 数据与权限
+
+- **Web 历史**保存在本机 SQLite 文件 `%LOCALAPPDATA%\MyAIAgent\sessions.sqlite3`。不同工作区默认共用这个数据库，重启后可以继续。用 `--data-dir` 指定其他存放目录。
+- **终端历史**留在进程内存里，退出进程后清空。
+- **模型通信**通过 HTTPS 把当前任务需要的对话和工具结果发送给所选服务。存放密钥的 `.env` 请保存在本机。
+- **工具权限**　`read`、`write` 和 `edit` 限定在工作区内，并保护 Agent 自身的 `.env`。`powershell` 从工作区启动，按当前 Windows 账户的权限执行命令。
+
+## 构建 Windows 单文件版
+
+在仓库目录用 Windows x64 Python 安装 PyInstaller 并构建。生成的 `dist\my-ai-agent.exe` 内置 Python 运行时和网页资源。
 
 ```powershell
-python -X utf8 E:\work\my-ai-agent\agent.py --workspace 'E:\work\你的项目' --trace '检查当前分支及未提交的改动，给出摘要。'
+python -m pip install PyInstaller
+python -m PyInstaller --onefile --console --noupx --name my-ai-agent `
+  --python-option 'X utf8' `
+  --add-data "${PWD}\web_ui.html:." `
+  --add-data "${PWD}\web_ui.css:." `
+  --add-data "${PWD}\web_ui.js:." `
+  --distpath dist --workpath .build\work --specpath .build .\agent.py
 ```
-
-`--claude` 可切换到 Claude，使用 `ANTHROPIC_API_KEY` 和 `ANTHROPIC_MODEL` 配置。
-
-## 本机 Web 工作台
-
-在 PowerShell 中启动。程序会打开浏览器，本地服务仅监听 `127.0.0.1`。使用 `--no-open` 可以只打印访问地址，使用 `--port` 可以指定端口。
 
 ```powershell
-python -X utf8 .\agent.py --web --workspace 'E:\work\my-ai-agent-project01'
+.\dist\my-ai-agent.exe --web
 ```
 
-左侧可添加或选择工作区、创建会话、打开历史继续对话。Web 会话默认存放在 `%LOCALAPPDATA%\MyAIAgent\sessions.sqlite3`，可用 `--data-dir` 指定其他目录。重启后再次打开同一工作区即可看到历史。
+分发时只需分享 exe，接收者可以把自己的 `.env` 放在 exe 同目录，或在启动时输入密钥。省略 `--web` 会进入终端模式。 [PyInstaller 构建选项](https://pyinstaller.org/en/stable/usage.html)
 
-回复和工具状态随执行更新。点「停止」可以中止模型请求或当前 PowerShell 命令，已完成的文件操作和工具结果会保留。每个工作区同一时间运行一个任务。
+## 代码导览
 
-上下文超过约 64,000 个估算 tokens 时，程序会将较早内容总结为摘要并保留最近约 16,000 个 tokens。也可用「压缩上下文」手动整理。原始消息继续显示在会话历史里。
-
-## Windows 单文件版
-
-分享 `dist/my-ai-agent.exe` 即可。它面向 Windows x64，包含 Python 运行时。接收者可以直接双击，或者在 PowerShell 里指定工作区。
-
-```powershell
-.\my-ai-agent.exe --workspace 'C:\你的项目' --trace
-```
-
-加上 `--web` 可从 exe 打开浏览器工作台。
-
-启动时使用接收者自己的 DeepSeek API 密钥。也可以在 exe 同目录创建一个 `.env`，填入 `DEEPSEEK_API_KEY=自己的密钥`，或设置同名环境变量。单文件不包含本机配置文件。
-
-使用已安装 PyInstaller 的 Windows x64 Python 环境，可以在项目目录重建。
-
-```powershell
-python -m PyInstaller --onefile --console --noupx --name my-ai-agent --python-option 'X utf8' --add-data "$PWD\web_ui.html:." --add-data "$PWD\web_ui.css:." --add-data "$PWD\web_ui.js:." --distpath dist --workpath .build\work --specpath .build .\agent.py
-```
-
-## 工具
-
-| 工具 | 用途 |
-|---|---|
-| `read` | 按行读取 UTF-8 文本，参数可指定起始行和行数 |
-| `write` | 新建文件或写入完整内容，自动创建父目录 |
-| `edit` | 替换一处唯一匹配的旧文本，保留文件的换行风格和 UTF-8 BOM |
-| `powershell` | 运行命令并返回退出码和输出，默认超时 60 秒 |
-
-文件工具将路径限定在工作区，Agent 自身的 `.env` 不对这三个文件工具开放。PowerShell 从工作区启动，使用当前账户的权限。四个工具的结果会作为对话上下文发送给所选模型。
-
-`agent.py` 负责会话和工具循环，`workspace_tools.py` 定义并执行工具，`model.py` 调用模型 API。
+| 文件 | 作用 |
+| --- | --- |
+| [`agent.py`](agent.py) | 命令行参数、密钥配置和启动入口 |
+| [`runtime.py`](runtime.py) | 模型请求、工具执行、结果回传组成的 Agent 循环 |
+| [`model.py`](model.py) | DeepSeek / Claude 请求、流式响应和截断重试 |
+| [`workspace_tools.py`](workspace_tools.py) | 实现 `read`、`write`、`edit` 和 `powershell` |
+| [`web_app.py`](web_app.py)、[`web_ui.js`](web_ui.js) | 本机 Web 服务、任务控制和页面交互 |
+| [`session_store.py`](session_store.py) | SQLite 会话存储、工作区别名和上下文压缩 |

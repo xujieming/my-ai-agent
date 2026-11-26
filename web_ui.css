@@ -32,6 +32,13 @@ button:disabled { cursor: default; opacity: .45; }
 .icon-button:hover, .quiet-button:hover:not(:disabled) { color: var(--text); background: var(--surface); }
 .workspaces { overflow-y: auto; flex: 1; }
 .workspace-group { margin-bottom: 9px; }
+.sidebar-row { display: grid; grid-template-columns: minmax(0, 1fr) 32px; gap: 3px; align-items: center; }
+.session-entry { grid-template-columns: minmax(0, 1fr) repeat(2, 32px); }
+.row-action { height: 30px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); }
+.row-action:hover { background: #282e43; color: var(--text); }
+.remove-session { font-size: 1.12rem; }
+.remove-session:hover { color: #ffc1bd; }
+.workspace-path-label { margin: -3px 0 5px; padding: 0 12px 0 31px; color: var(--muted); font-size: .73rem; overflow-wrap: anywhere; }
 .workspace-row, .session-row { width: 100%; border: 0; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 7px; padding: 9px 10px; background: transparent; }
 .workspace-row { font-weight: 600; font-size: .94rem; }
 .workspace-row::before { content: ''; display: inline-block; vertical-align: -1px; width: 11px; height: 8px; border: 1.5px solid var(--accent); border-radius: 2px; margin-right: 9px; }
@@ -78,7 +85,7 @@ p code, li code { padding: 1px 4px; background: var(--surface); border-radius: 3
 .pending-tool { padding: 8px 12px; color: var(--accent); font-size: .88rem; border-left: 2px solid #6878c0; }
 .composer-area { width: min(850px, 100%); margin: 0 auto; padding: 0 26px 23px; }
 .notice { margin: 0 0 8px; color: #b6c3f7; font-size: .88rem; overflow-wrap: anywhere; }
-.notice.error, #workspace-error { color: #ffc1bd; }
+.notice.error, #workspace-error, .dialog-error { color: #ffc1bd; }
 .composer { background: var(--surface); border: 1px solid #444b67; border-radius: 12px; padding: 9px 11px; }
 .composer:focus-within { border-color: #7987c5; }
 textarea { width: 100%; min-height: 57px; resize: vertical; max-height: 220px; outline: none !important; border: 0; background: transparent; padding: 6px; line-height: 1.5; }
@@ -93,6 +100,7 @@ dialog { width: min(440px, calc(100% - 32px)); padding: 22px; background: #22263
 dialog::backdrop { background: #080a12aa; }
 dialog h2 { margin: 0 0 18px; font-size: 1.15rem; }
 dialog label { display: block; margin-bottom: 7px; color: var(--muted); font-size: .9rem; }
+.dialog-path { color: var(--muted); font-size: .85rem; margin: -6px 0 16px; overflow-wrap: anywhere; }
 dialog input { width: 100%; background: #151827; border: 1px solid #444b67; border-radius: 8px; padding: 9px 10px; }
 .dialog-actions { justify-content: flex-end; margin-top: 18px; }
 .sr-only { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }

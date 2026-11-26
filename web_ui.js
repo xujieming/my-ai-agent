@@ -17,12 +17,14 @@ if (token) {
 let state = { workspaces: [], sessions: [] };
 let workspace, session, stream;
 let opening = 0;
+let refreshing = 0;
+let loading = false;
 let submitting = false;
 let connected = false;
 
 async function request(path, body, options = {}) {
   const headers = { "X-Local-Token": token };
-  const method = body === undefined ? "GET" : "POST";
+  const method = options.method || (body === undefined ? "GET" : "POST");
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch("/api" + path, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: options.signal,
@@ -61,17 +63,23 @@ function showError(error) {
 
 function controls() {
   const running = Boolean(session?.run || stream);
+  const busy = loading || submitting;
   $("new-session").disabled = !connected || !workspace || submitting;
   $("add-workspace").disabled = !connected;
-  $("compact").disabled = running || submitting || !session?.messages?.length;
-  $("send").disabled = !connected || !workspace || running || submitting;
-  prompt.disabled = !connected || !workspace || running || submitting;
+  $("compact").disabled = running || busy || !session?.messages?.length;
+  $("send").disabled = !connected || !workspace || running || busy;
+  prompt.disabled = !connected || !workspace || running || busy;
   $("stop").hidden = !running;
   $("stop").disabled = !session?.run;
 }
 
 function renderSidebar() {
   const fragment = document.createDocumentFragment();
+  const nameCounts = new Map();
+  for (const item of state.workspaces) {
+    const key = item.name.toLowerCase();
+    nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+  }
   for (const item of state.workspaces) {
     const group = node("section", undefined, "workspace-group");
     const selected = item.path === workspace;
@@ -79,7 +87,17 @@ function renderSidebar() {
       () => selectWorkspace(item.path));
     row.title = item.path;
     row.setAttribute("aria-expanded", String(selected));
-    group.append(row);
+    const rename = button("✎", "row-action", async () => editAlias(item));
+    rename.title = "编辑工作区别名";
+    rename.setAttribute("aria-label", rename.title + " · " + item.path);
+    const heading = node("div", undefined, "sidebar-row");
+    heading.append(row, rename);
+    group.append(heading);
+    if (nameCounts.get(item.name.toLowerCase()) > 1) {
+      const path = node("div", item.path, "workspace-path-label");
+      path.title = item.path;
+      group.append(path);
+    }
     if (selected) {
       const historyList = node("div", undefined, "session-list");
       for (const itemSession of state.sessions.filter((itemSession) => itemSession.workspace === item.path)) {
@@ -88,7 +106,15 @@ function renderSidebar() {
           () => openSession(itemSession.id));
         historyRow.title = itemSession.title + " · " + new Date(itemSession.updated).toLocaleString();
         if (active) historyRow.setAttribute("aria-current", "true");
-        historyList.append(historyRow);
+        const renameSession = button("✎", "row-action", async () => editSessionTitle(itemSession));
+        renameSession.title = "重命名会话";
+        renameSession.setAttribute("aria-label", renameSession.title + " · " + itemSession.title);
+        const remove = button("×", "row-action remove-session", () => deleteSession(itemSession));
+        remove.title = "删除会话";
+        remove.setAttribute("aria-label", remove.title + " · " + itemSession.title);
+        const entry = node("div", undefined, "sidebar-row session-entry");
+        entry.append(historyRow, renameSession, remove);
+        historyList.append(entry);
       }
       group.append(historyList);
     }
@@ -98,7 +124,8 @@ function renderSidebar() {
   const item = state.workspaces.find((item) => item.path === workspace);
   $("workspace-label").textContent = item?.name || "工作区";
   $("workspace-label").title = workspace || "";
-  $("session-title").textContent = session?.title || "新会话";
+  const activeSession = state.sessions.find((item) => item.id === session?.id);
+  $("session-title").textContent = activeSession?.title || session?.title || "新会话";
   $("model").textContent = state.model || "";
   controls();
 }
@@ -248,7 +275,10 @@ function showSessionStatus() {
 }
 
 async function refresh() {
-  state = await request("/state");
+  const version = ++refreshing;
+  const next = await request("/state");
+  if (version !== refreshing) return;
+  state = next;
   renderSidebar();
 }
 
@@ -259,32 +289,48 @@ function closeSidebar() {
 
 async function openSession(id) {
   const version = ++opening;
-  stream?.controller.abort();
-  stream = null;
-  const next = await request("/sessions/" + id);
-  if (version !== opening) return;
-  session = next;
-  workspace = next.workspace;
-  sessionStorage.setItem("activeSession", next.id);
-  sessionStorage.setItem("activeWorkspace", next.workspace);
-  renderSidebar();
-  renderConversation(true);
-  showSessionStatus();
-  closeSidebar();
-  if (next.run) follow(id, next.run);
+  loading = true;
+  controls();
+  try {
+    const next = await request("/sessions/" + id);
+    if (version !== opening) return;
+    stream?.controller.abort();
+    stream = null;
+    session = next;
+    workspace = next.workspace;
+    prompt.value = "";
+    sessionStorage.setItem("activeSession", next.id);
+    sessionStorage.setItem("activeWorkspace", next.workspace);
+    renderSidebar();
+    renderConversation(true);
+    showSessionStatus();
+    closeSidebar();
+    if (next.run) follow(id, next.run);
+  } finally {
+    if (version === opening) {
+      loading = false;
+      controls();
+    }
+  }
 }
 
 async function selectWorkspace(path) {
-  workspace = path;
   const latest = state.sessions.find((item) => item.workspace === path);
   if (latest) {
     await openSession(latest.id);
     return;
   }
+  showDraft(path);
+}
+
+function showDraft(path) {
   ++opening;
+  loading = false;
   stream?.controller.abort();
   stream = null;
   session = null;
+  workspace = path;
+  prompt.value = "";
   sessionStorage.removeItem("activeSession");
   sessionStorage.setItem("activeWorkspace", path);
   renderSidebar();
@@ -293,11 +339,37 @@ async function selectWorkspace(path) {
   closeSidebar();
 }
 
-async function createSession() {
-  const created = await request("/sessions", { workspace });
+function editAlias(item) {
+  const aliasDialog = $("alias-dialog");
+  aliasDialog.dataset.workspace = item.path;
+  $("alias-workspace-path").textContent = item.path;
+  $("workspace-alias").value = item.name;
+  $("alias-error").hidden = true;
+  aliasDialog.showModal();
+  $("workspace-alias").select();
+}
+
+function editSessionTitle(item) {
+  const titleDialog = $("title-dialog");
+  titleDialog.dataset.sessionId = item.id;
+  $("title-input").value = item.title;
+  $("title-error").hidden = true;
+  titleDialog.showModal();
+  $("title-input").select();
+}
+
+async function deleteSession(item) {
+  const id = item.id;
+  const current = session?.id === id ? session : await request("/sessions/" + id);
+  if (current.run || (session?.id === id && submitting)) {
+    throw new Error("请先停止或等待此会话中的任务，再删除会话。");
+  }
+  const hasMessages = Boolean(current.messages.length);
+  if (hasMessages && !window.confirm(`确定删除「${item.title}」的全部对话记录？此操作无法撤销。`)) return;
+  const emptyCheck = hasMessages ? "" : "?empty=1";
+  await request("/sessions/" + id + emptyCheck, undefined, { method: "DELETE" });
+  if (session?.id === id) showDraft(item.workspace);
   await refresh();
-  await openSession(created.id);
-  return created.id;
 }
 
 function follow(id, run) {
@@ -398,19 +470,18 @@ async function submit(event) {
   const text = prompt.value.trim();
   if (!text || $("send").disabled) return;
   submitting = true;
+  const version = opening;
   controls();
   try {
-    const id = session?.id || await createSession();
-    const { run } = await request("/sessions/" + id + "/send", { text });
-    if (session?.id === id) {
-      prompt.value = "";
-      const next = await request("/sessions/" + id);
-      if (session?.id !== id) return;
-      session = next;
-      renderSidebar();
-      renderConversation(true);
-      follow(id, run);
+    const id = session?.id;
+    const result = id
+      ? await request("/sessions/" + id + "/send", { text })
+      : await request("/sessions", { workspace, text });
+    if (opening === version) {
+      sessionStorage.setItem("activeSession", result.id);
+      await openSession(result.id);
     }
+    await refresh();
   } finally {
     submitting = false;
     controls();
@@ -424,7 +495,10 @@ prompt.addEventListener("keydown", (event) => {
     $("composer").requestSubmit();
   }
 });
-$("new-session").addEventListener("click", () => createSession().then(() => prompt.focus()).catch(showError));
+$("new-session").addEventListener("click", () => {
+  showDraft(workspace);
+  prompt.focus();
+});
 $("compact").addEventListener("click", async () => {
   const id = session.id;
   try {
@@ -466,6 +540,43 @@ $("workspace-form").addEventListener("submit", async (event) => {
     add.disabled = false;
   }
 });
+$("close-alias").addEventListener("click", () => $("alias-dialog").close());
+$("alias-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const save = event.currentTarget.querySelector("[type=submit]");
+  const aliasDialog = $("alias-dialog");
+  save.disabled = true;
+  try {
+    await request("/workspaces/alias", { workspace: aliasDialog.dataset.workspace, alias: $("workspace-alias").value });
+    await refresh();
+    aliasDialog.close();
+  } catch (error) {
+    $("alias-error").textContent = error.message;
+    $("alias-error").hidden = false;
+  } finally {
+    save.disabled = false;
+  }
+});
+$("close-title").addEventListener("click", () => $("title-dialog").close());
+$("title-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const save = event.currentTarget.querySelector("[type=submit]");
+  const titleDialog = $("title-dialog");
+  const id = titleDialog.dataset.sessionId;
+  if (save.disabled) return;
+  save.disabled = true;
+  try {
+    await request("/sessions/" + id + "/title", { title: $("title-input").value });
+    await refresh();
+    if (titleDialog.dataset.sessionId === id) titleDialog.close();
+  } catch (error) {
+    if (titleDialog.dataset.sessionId !== id || !titleDialog.open) return;
+    $("title-error").textContent = error.message;
+    $("title-error").hidden = false;
+  } finally {
+    save.disabled = false;
+  }
+});
 $("toggle-sidebar").addEventListener("click", () => {
   const expanded = $("sidebar").classList.toggle("open");
   $("toggle-sidebar").setAttribute("aria-expanded", String(expanded));
@@ -481,7 +592,10 @@ async function start() {
     return;
   }
   const savedWorkspace = sessionStorage.getItem("activeWorkspace");
-  await selectWorkspace(state.workspaces.some((item) => item.path === savedWorkspace)
-    ? savedWorkspace : state.defaultWorkspace);
+  if (state.workspaces.some((item) => item.path === savedWorkspace)) {
+    showDraft(savedWorkspace);
+    return;
+  }
+  await selectWorkspace(state.defaultWorkspace);
 }
 start().catch(showError);

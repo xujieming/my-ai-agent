@@ -15,7 +15,7 @@ from uuid import uuid4
 import webbrowser
 
 from runtime import Cancellation, Cancelled, agent_loop
-from session_store import SessionStore, compact_context, context_messages
+from session_store import SessionStore, compact_context, context_messages, session_title
 from workspace_tools import WorkspaceTools
 
 
@@ -75,28 +75,42 @@ class WebAgent:
                 message["content"] = [block for block in message["content"]
                                       if block["type"] in {"text", "tool_use", "tool_result"}]
         session.pop("summary")
+        session.pop("title_manually_set")
         return session
 
-    def start(self, session_id, question, compact=False):
+    def start(self, question, *, session_id=None, workspace_path=None, compact=False):
         with self.lock:
             if self.closing:
                 raise Conflict("应用正准备关闭。")
-            session = self.store.get(session_id)
-            workspace = Path(session["workspace"]).resolve(strict=True)
+            session = self.store.get(session_id) if session_id is not None else None
+            workspace = Path(session["workspace"] if session else workspace_path).resolve(strict=True)
             if not workspace.is_dir():
                 raise ValueError("工作区目录已不可用。")
             if any(run.workspace == workspace and not run.done for run in self.runs.values()):
                 raise Conflict("该工作区已有任务在运行，请等待结束或先停止任务。")
             run = Run(workspace)
-            if question:
-                if not session["messages"]:
-                    session["title"] = " ".join(question.split())[:48]
-                session["messages"].append({"role": "user", "content": question})
-            session.update(status="running", error="")
-            self.store.save(session)
-            self.runs[session_id] = run
+            if session is None:
+                session = self.store.create(str(workspace), question)
+            else:
+                initial_title = None
+                if question is not None:
+                    if not session["messages"]:
+                        initial_title = session_title(question)
+                    session["messages"].append({"role": "user", "content": question})
+                session.update(status="running", error="")
+                self.store.save(session, initial_title=initial_title)
+            self.runs[session["id"]] = run
             Thread(target=self.execute, args=(session, run, compact), daemon=True).start()
-        return run.id
+        return {"id": session["id"], "run": run.id}
+
+    def delete_session(self, session_id, *, empty_only):
+        with self.lock:
+            run = self.runs.get(session_id)
+            if run and not run.done:
+                raise Conflict("请先停止此会话中的任务，再删除会话。")
+            if not self.store.delete(session_id, empty_only=empty_only):
+                raise Conflict("这条会话已有消息。请刷新历史并确认后再删除。")
+            self.runs.pop(session_id, None)
 
     def execute(self, session, run, compact):
         def save():
@@ -163,6 +177,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.handle_request()
 
+    def do_DELETE(self):
+        self.handle_request()
+
     def handle_request(self):
         if self.headers.get("Host") != self.server.address:
             self.json_response({"error": "无效的本机地址。"}, 403)
@@ -201,6 +218,13 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("请求格式无效。")
         return value
 
+    @staticmethod
+    def question(body):
+        text = body.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("请输入任务。")
+        return text.strip()
+
     def api(self, parsed):
         app = self.server.app
         path = parsed.path.split("/")[1:]
@@ -211,8 +235,19 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(path_value, str) or not path_value.strip():
                 raise ValueError("请输入工作区目录。")
             self.json_response({"path": app.store.add_workspace(path_value.strip())}, 201)
+        elif self.command == "POST" and path == ["api", "workspaces", "alias"]:
+            body = self.body()
+            workspace, alias = body.get("workspace"), body.get("alias")
+            if not isinstance(workspace, str) or not workspace or not isinstance(alias, str) or len(alias) > 80:
+                raise ValueError("别名最多为 80 个字符。")
+            app.store.set_workspace_alias(workspace, alias.strip())
+            self.json_response({"ok": True})
         elif self.command == "POST" and path == ["api", "sessions"]:
-            self.json_response(app.store.create(self.body().get("workspace")), 201)
+            body = self.body()
+            workspace = body.get("workspace")
+            if not isinstance(workspace, str) or not workspace.strip():
+                raise ValueError("请选择工作区。")
+            self.json_response(app.start(self.question(body), workspace_path=workspace), 202)
         elif len(path) >= 3 and path[:2] == ["api", "sessions"]:
             self.session_api(app, path[2], path[3:], parse_qs(parsed.query))
         else:
@@ -221,13 +256,17 @@ class Handler(BaseHTTPRequestHandler):
     def session_api(self, app, session_id, action, query):
         if self.command == "GET" and not action:
             self.json_response(app.session_view(session_id))
+        elif self.command == "DELETE" and not action:
+            app.delete_session(session_id, empty_only=query.get("empty") == ["1"])
+            self.json_response({"ok": True})
+        elif self.command == "POST" and action == ["title"]:
+            title = app.store.rename(session_id, self.body().get("title"))
+            self.json_response({"title": title})
         elif self.command == "POST" and action == ["send"]:
-            question = self.body().get("text")
-            if not isinstance(question, str) or not question.strip():
-                raise ValueError("请输入任务。")
-            self.json_response({"run": app.start(session_id, question.strip())}, 202)
+            question = self.question(self.body())
+            self.json_response(app.start(question, session_id=session_id), 202)
         elif self.command == "POST" and action == ["compact"]:
-            self.json_response({"run": app.start(session_id, None, compact=True)}, 202)
+            self.json_response(app.start(None, session_id=session_id, compact=True), 202)
         elif self.command == "POST" and action == ["cancel"]:
             app.get_run(session_id, self.body().get("run")).cancel.cancel()
             self.json_response({"ok": True})
