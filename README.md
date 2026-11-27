@@ -1,88 +1,94 @@
 # JARVIS
 
-一个面向 Windows 的本地编程 Agent，支持浏览器工作台和 PowerShell 终端。它使用 DeepSeek 或 Claude 理解任务，可以读文件、写文件、局部修改代码并运行 PowerShell 命令。
+JARVIS 是一个面向 Windows 的本地编程助手，可以在浏览器或 PowerShell 终端里使用。选定工作区后，你可以让它解释代码、修改文件、执行命令和验证改动。默认使用 DeepSeek，也支持 Claude。
 
 ## 快速开始
 
-需要 Python 3.10 或更新版本、PowerShell 和 DeepSeek API Key。运行源码只用 Python 标准库。
+运行源码需要 Python 3.10 或更新版本、PowerShell 和模型 API 密钥。Python 部分只使用标准库。
 
-1. 在 PowerShell 中获取源码。已经下载源码的话，进入包含 `agent.py` 的目录即可。
+1. 获取源码。已有源码时，直接进入 `agent.py` 所在目录。
 
    ```powershell
    git clone https://github.com/xujieming/my-ai-agent.git
    Set-Location .\my-ai-agent
    ```
 
-2. 在 `agent.py` 同目录创建 UTF-8 文本文件 `.env`，填入自己的 Key。
+2. 在 `agent.py` 同目录创建 UTF-8 文本文件 `.env`，填入自己的 DeepSeek 密钥。
 
    ```dotenv
    DEEPSEEK_API_KEY=你的DeepSeek密钥
    ```
 
-   程序默认使用 `deepseek-flash`。密钥优先从同名环境变量读取，其次读取 `.env`，也可以在启动时按终端提示输入。
-
-3. 启动 Web 工作台。
+3. 启动 Web 工作台。浏览器会自动打开，可以先问「看看当前项目结构，告诉我应该从哪个文件读起。」
 
    ```powershell
    python -X utf8 .\agent.py --web
    ```
 
-   浏览器会自动打开。在输入框试试「查看当前项目结构，告诉我从哪个文件开始读」。默认工作区是启动时所在目录。要操作另一个项目，可以在侧栏点 `＋` 添加目录，或启动时传入 `--workspace` 和目标目录。
+## 日常使用
 
-## Web 工作台
+### Web 工作台
 
-- **工作区**　点击铅笔可以改显示名称，留空恢复文件夹名。同名工作区会显示各自的路径。历史和工具操作仍关联原目录。
-- **会话**　点击「新建会话」打开空白页，发送第一条消息后才保存到历史。首轮任务成功结束后，模型会后台拟一个短标题。手动改过的标题优先，拟名失败时保留原标题。点击历史记录可继续对话，点铅笔可改名，点 `×` 可删除。删除有消息的会话需要确认，正在运行的会话要先停止。
-- **运行**　回复和工具状态实时更新。点击「停止」可中止模型请求或正在运行的 PowerShell 命令。停止前已完成的文件修改会保留。同一个工作区一次运行一个任务。
-- **上下文**　对话变长时会自动总结较早的消息，也可以手动点「压缩上下文」。原始聊天记录仍可查看。
+默认工作区是启动命令所在的目录。可以在侧栏点 `＋` 添加工作区，也可以启动时指定目录。点工作区旁的铅笔可以设置显示别名，留空会恢复文件夹名。
 
-Web 服务只监听 `127.0.0.1`，默认自动选端口。用 `--port` 指定端口，或用 `--no-open` 只在终端显示完整访问地址。在启动服务的终端按 `Ctrl+C` 关闭工作台。
+```powershell
+python -X utf8 .\agent.py --web --workspace 'E:\work\my-ai-agent-project01' --port 55599
+```
 
-### 在网页上审批 PowerShell
+- **继续会话**　「新建会话」打开空白页，首次发送后才入库。从侧栏点历史会话即可继续。首轮任务成功后会自动拟名，手动改过的标题优先。可以在侧栏改名或删除，删除运行中的会话前需要先停止任务。
+- **查看和停止任务**　回复和工具结果实时显示。同一工作区一次运行一个任务。点「停止」可取消当前任务，已完成的文件修改会保留。
+- **压缩上下文**　长会话会自动总结较早的内容，也可以手动点「压缩上下文」。原始聊天记录仍可查看。
+- **达到轮数上限**　每次任务最多进行 20 轮模型调用。触及上限后，可以在原会话接着发消息，请 JARVIS 根据已有工具结果继续。
 
-输入框下方可以选择当前工作区的 PowerShell 审批模式。重启工作台后恢复为「请求批准」。
+Web 服务监听 `127.0.0.1`，默认自动选择端口。`--port` 固定端口，`--no-open` 只在终端打印完整地址。重启后请打开新打印的完整地址。在启动服务的终端按 `Ctrl+C` 停止服务。
 
-| 模式 | 执行方式 |
-| --- | --- |
-| 请求批准 | 默认模式。逐条显示完整命令、工作目录和超时，等你批准或拒绝。 |
-| 帮我批准 | 自动放行少量固定的只读命令，如 `Get-Location`、`Get-ChildItem -Name`。带路径参数、管道、多个语句或其他命令都需要确认。 |
-| 完全访问权限 | 确认开启后，PowerShell 按当前 Windows 账户的权限直接执行。 |
+### 终端
 
-刷新网页后，可以回到原会话继续处理待审批的命令。拒绝会跳过该命令，点击「停止」会取消整个任务。已等待审批的命令仍需要单独决定。上述模式控制 Web 版的 PowerShell 调用，文件工具继续使用工作区路径检查，PowerShell 进程继承当前账户的系统权限。
-
-如果页面提示服务还未加载 PowerShell 审批，在原终端按 `Ctrl+C` 停止服务，再重新启动并打开终端显示的完整地址。需要固定地址时，可以启动时加 `--port 55599`。
-
-## 终端用法
-
-用 `--trace` 在终端查看工具调用。输入 `/exit` 结束交互，或者在命令末尾传入任务，执行一次后退出。
+省略 `--web` 进入终端模式。`--trace` 显示工具调用。交互时输入 `/exit` 退出，也可以在命令末尾传入任务，执行一次后退出。
 
 ```powershell
 python -X utf8 .\agent.py --trace
 python -X utf8 .\agent.py --trace '检查当前 Git 分支和未提交的改动。'
 ```
 
-Web 和终端都可用 `--claude` 切换模型服务。请在 `.env` 或环境变量中设置 `ANTHROPIC_API_KEY` 和 `ANTHROPIC_MODEL`。
+## 工具与审批
+
+`read`、`write` 和 `edit` 用于读取、写入和局部修改工作区内的文件，并会保护 JARVIS 自身的 `.env`。`powershell` 从工作区启动，按当前 Windows 账户的权限执行。下面的审批模式仅适用于 Web 版的 PowerShell 命令。
+
+| 网页上的模式 | 执行方式 |
+| --- | --- |
+| 请求批准 | 默认模式。逐条显示完整命令、工作目录和超时，等待批准或拒绝。 |
+| 帮我批准 | 自动放行少量固定的只读命令，如 `Get-Location` 和 `Get-ChildItem -Name`。其他命令仍需确认。 |
+| 完全访问权限 | 确认开启后，直接执行 PowerShell 命令。 |
+
+模式按工作区设置，重启服务后恢复为「请求批准」。刷新网页后可回到原会话处理待审批命令。拒绝会跳过这条命令，「停止」会取消整个任务。切换模式后，已经等待审批的命令仍需单独决定。
+
+如果页面提示服务还未加载 PowerShell 审批，请停止旧服务，再启动并打开终端打印的新地址。
 
 ## 本地 Skill
 
-Web 和终端都能发现工作区的 `.agents/skills/<名称>/SKILL.md`、`skills/<名称>/SKILL.md`，以及 Agent 自带或放在程序旁的 `skills`。同名时优先用工作区的版本。每次发送任务都会重新发现技能。
+可以直接用自然语言调用下面两个内置 Skill。调用时，网页工具记录和终端的 `--trace` 都会显示 `load_skill`。
 
-给 `SKILL.md` 写上 `name`、`description` 和 Markdown 正文即可。模型先看到目录里的名称和简介，需要时会调用 `load_skill`，正文这时才进入对话上下文。当前支持常用的文本元数据格式，正文上限 64 KiB。
+| 内置 Skill | 可以这样说 |
+| --- | --- |
+| [修改项目后验证](skills/verify-changes/SKILL.md) | 用「修改项目后验证」检查当前改动，告诉我跑了哪些检查。 |
+| [创建本地 Skill](skills/create-skill/SKILL.md) | 把刚才检查 README 链接和命令的步骤保存成一个项目 Skill。 |
 
-自带的 [修改项目后验证](skills/verify-changes/SKILL.md) 会根据改动选择项目已有的检查。可以试着发送「用修改项目后验证技能检查当前工作区的改动」。终端的 `--trace` 和 Web 的工具记录都能看到 `load_skill`。Web 里的 PowerShell 操作沿用当前工作区的审批模式。
+自定义 Skill 放在工作区的 `.agents/skills/<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`。也可以放在程序旁的 `skills/` 目录供各工作区使用，同名时优先采用工作区内的版本。
 
-自带的 [创建本地 Skill](skills/create-skill/SKILL.md) 可以把可重复的流程保存为当前工作区的技能。可以试着发送「把刚才检查 README 链接和命令的步骤保存成一个项目 Skill」。在下一条消息里就可以请 Agent 使用新技能。
+在 `SKILL.md` 顶部的 YAML 元数据中填写 `name` 和 `description`，下面写 Markdown 正文。`name` 应与目录名相同，例如 `check-docs`。JARVIS 每次收到任务都会重新发现技能。模型先看到名称和简介，需要时再加载正文，正文上限为 64 KiB。
 
-## 数据与权限
+## 模型配置与会话存储
 
-- **Web 历史**保存在本机 SQLite 文件 `%LOCALAPPDATA%\MyAIAgent\sessions.sqlite3`。不同工作区默认共用这个数据库，重启后可以继续。用 `--data-dir` 指定其他存放目录。
-- **终端历史**留在进程内存里，退出进程后清空。
-- **模型通信**通过 HTTPS 把当前任务需要的对话和工具结果发送给所选服务。存放密钥的 `.env` 请保存在本机。
-- **工具权限**　`read`、`write` 和 `edit` 限定在工作区内，并保护 Agent 自身的 `.env`。`powershell` 从工作区启动，按当前 Windows 账户的权限执行命令。
+- **DeepSeek**　默认使用 `deepseek-flash`。密钥优先读取环境变量 `DEEPSEEK_API_KEY`，其次读取 `.env`，也可以在启动时按终端提示输入。
+- **Claude**　设置 `ANTHROPIC_API_KEY` 和 `ANTHROPIC_MODEL`，然后给启动命令加 `--claude`。
+- **模型通信**　当前任务需要的对话和工具结果会通过 HTTPS 发给所选模型服务。配置密钥的 `.env` 应留在本机。
+- **Web 会话**　默认保存到 `%LOCALAPPDATA%\MyAIAgent\sessions.sqlite3`。各工作区共用这个数据库。需要独立存储时，用 `--data-dir` 指定另一个目录。
+- **终端会话**　历史保存在进程内存中，退出后清空。
 
-## 构建 Windows 单文件版
+## 构建与分享 Windows 单文件版
 
-在仓库目录用 Windows x64 Python 安装 PyInstaller 并构建。生成的 `dist\jarvis.exe` 内置 Python 运行时和网页资源。
+在仓库目录用 Windows x64 Python 安装 PyInstaller，再执行构建命令。
 
 ```powershell
 python -m pip install PyInstaller
@@ -96,20 +102,20 @@ python -m PyInstaller --onefile --console --noupx --name jarvis `
   --distpath dist --workpath .build\work --specpath .build .\agent.py
 ```
 
+把生成的 `dist\jarvis.exe` 分享给别人即可。使用者可以在 exe 同目录创建自己的 `.env`，也可以在终端启动时输入密钥。加 `--web` 打开浏览器工作台，直接运行进入终端模式。
+
 ```powershell
 .\dist\jarvis.exe --web
 ```
 
-分发时只需分享 exe，接收者可以把自己的 `.env` 放在 exe 同目录，或在启动时输入密钥。省略 `--web` 会进入终端模式。 [PyInstaller 构建选项](https://pyinstaller.org/en/stable/usage.html)
-
 ## 代码导览
+
+想看 Agent 怎么运转，可以先读 `runtime.py`。每一轮由模型决定是否调用工具，Python 执行工具并把结果传回模型，直到模型给出最终答复或本次运行停止。
 
 | 文件 | 作用 |
 | --- | --- |
-| [`agent.py`](agent.py) | 命令行参数、密钥配置和启动入口 |
-| [`runtime.py`](runtime.py) | 模型请求、工具执行、结果回传组成的 Agent 循环 |
-| [`model.py`](model.py) | DeepSeek / Claude 请求、流式响应和截断重试 |
-| [`workspace_tools.py`](workspace_tools.py) | 实现 `read`、`write`、`edit` 和 `powershell` |
-| [`skill_catalog.py`](skill_catalog.py) | 发现本地技能并按需读取正文 |
+| [`agent.py`](agent.py) | 命令行入口、模型配置和系统提示词 |
+| [`runtime.py`](runtime.py)、[`model.py`](model.py) | Agent 循环、模型请求、流式响应和截断重试 |
+| [`workspace_tools.py`](workspace_tools.py)、[`skill_catalog.py`](skill_catalog.py) | 文件与 PowerShell 工具、本地 Skill 发现和加载 |
 | [`web_app.py`](web_app.py)、[`web_ui.js`](web_ui.js) | 本机 Web 服务、任务控制和页面交互 |
 | [`session_store.py`](session_store.py) | SQLite 会话存储、工作区别名和上下文压缩 |
