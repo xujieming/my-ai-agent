@@ -100,6 +100,16 @@ class SessionStore:
                 raise KeyError("找不到此会话。")
         return title
 
+    def has_default_title(self, session_id):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT 1 FROM sessions WHERE id = ? AND title_manually_set = 0",
+                              (session_id,)).fetchone() is not None
+
+    def save_generated_title(self, session_id, title):
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE sessions SET title = ? WHERE id = ? AND title_manually_set = 0",
+                       (title, session_id))
+
     def delete(self, session_id, *, empty_only):
         with closing(self.connect()) as db, db:
             result = db.execute("DELETE FROM sessions WHERE id = ? AND (? = 0 OR messages = '[]')",

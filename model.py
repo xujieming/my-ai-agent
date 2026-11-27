@@ -17,7 +17,7 @@ DEEPSEEK_OUTPUT_LIMITS = (8192, 16384, 32768)
 
 
 def request_messages(messages, tools, *, provider, api_key, model_id, system, trace=False,
-                     emit=None, cancel=None):
+                     emit=None, cancel=None, max_tokens=None):
     payload = {
         "model": model_id,
         "system": system,
@@ -30,12 +30,14 @@ def request_messages(messages, tools, *, provider, api_key, model_id, system, tr
         payload["stream"] = True
 
     limits = DEEPSEEK_OUTPUT_LIMITS if provider == "DeepSeek" else (4096,)
-    for attempt, max_tokens in enumerate(limits):
+    if max_tokens is not None:
+        limits = (max_tokens,)
+    for attempt, limit in enumerate(limits):
         if attempt and trace:
-            print(f"[模型] 输出被截断，调整到 {max_tokens:,} tokens 后重试。", file=sys.stderr, flush=True)
+            print(f"[模型] 输出被截断，调整到 {limit:,} tokens 后重试。", file=sys.stderr, flush=True)
         if attempt and emit:
-            emit("reset", detail=f"输出被截断，以 {max_tokens:,} tokens 重试")
-        payload["max_tokens"] = max_tokens
+            emit("reset", detail=f"输出被截断，以 {limit:,} tokens 重试")
+        payload["max_tokens"] = limit
         reply = post_messages(payload, provider, api_key, emit, cancel)
         if reply["stop_reason"] != "max_tokens":
             return reply

@@ -52,15 +52,15 @@ def run_tool(call, handlers, trace):
 
 
 def agent_loop(messages, ask_model, handlers, trace=False, *, emit=None, cancel=None,
-               prepare=None, checkpoint=None):
+               prepare=None, checkpoint=None, tools=TOOLS):
     for _ in range(MAX_ROUNDS):
         if cancel:
             cancel.check()
         context = prepare(messages) if prepare else messages
         if emit:
-            reply = ask_model(context, TOOLS, emit=emit, cancel=cancel)
+            reply = ask_model(context, tools, emit=emit, cancel=cancel)
         else:
-            reply = ask_model(context, TOOLS)
+            reply = ask_model(context, tools)
         blocks = reply["content"]
         stop_reason = reply["stop_reason"]
         if stop_reason == "end_turn":

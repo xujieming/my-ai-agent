@@ -11,15 +11,17 @@ import subprocess
 from tempfile import NamedTemporaryFile, TemporaryFile
 from time import monotonic
 
+from skill_catalog import SkillCatalog
+
 
 MAX_OUTPUT = 16_000
 MAX_TIMEOUT = 300
 LINE_ENDING = re.compile(r"\r\n|\n|\r")
 
 
-def tool(name, description, required, **properties):
+def tool(tool_name, description, required, **properties):
     return {
-        "name": name,
+        "name": tool_name,
         "description": description,
         "input_schema": {
             "type": "object",
@@ -60,6 +62,7 @@ TOOLS = [
 class WorkspaceTools:
     def __init__(self, workspace, config_path, cancel=None, *, review_shell=None):
         self.workspace = workspace
+        self.app_directory = config_path.parent
         self.config_path = config_path.resolve()
         self.cancel = cancel
         self.review_shell = review_shell
@@ -69,6 +72,19 @@ class WorkspaceTools:
             "edit": self.edit,
             "powershell": self.powershell,
         }
+
+    def toolset(self):
+        catalog = SkillCatalog(self.workspace, self.app_directory)
+        if not catalog.skills:
+            return TOOLS, self.handlers
+        entries = "\n".join(f"- {name}: {skill.description}" for name, skill in catalog.skills.items())
+        load_skill = tool(
+            "load_skill", "Read the Markdown instructions of a local skill by name. "
+            "Use this when the user requests a skill or when its description matches the task.\n"
+            "Available skill names and descriptions:\n" + entries, ["name"],
+            name={"type": "string", "enum": list(catalog.skills)},
+        )
+        return [*TOOLS, load_skill], {**self.handlers, "load_skill": catalog.load}
 
     def file_path(self, path):
         if not isinstance(path, str) or not path.strip():

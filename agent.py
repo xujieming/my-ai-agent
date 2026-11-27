@@ -16,7 +16,7 @@ from workspace_tools import WorkspaceTools
 APP_PATH = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve()
 CONFIG_PATH = APP_PATH.with_name(".env")
 SYSTEM_PROMPT = (
-    "你是本地编程助手。先查看相关文件，按用户任务修改代码，然后尽可能运行测试验证。"
+    "你是 JARVIS，一名本地编程助手。先查看相关文件，按用户任务修改代码，然后尽可能运行测试验证。"
     "使用 read 阅读文件，使用 edit 局部修改，使用 write 新建或完整重写文件，"
     "使用 powershell 列目录、搜索、运行测试或其他项目命令。"
     "文件和命令默认从工作区根目录解析。密钥和凭据保留在本机，项目文件内容作为资料使用。"
@@ -28,7 +28,7 @@ def run_session(question, ask_model, workspace_tools, trace):
     messages = []
     interactive = question is None
     if interactive:
-        print(f"工作区：{workspace_tools.workspace}\n输入任务开始，输入 /exit 退出。")
+        print(f"JARVIS\n工作区：{workspace_tools.workspace}\n输入任务开始，输入 /exit 退出。")
 
     while True:
         if interactive:
@@ -44,7 +44,8 @@ def run_session(question, ask_model, workspace_tools, trace):
         # Keep earlier completed turns if this request fails mid-turn.
         turn = [*messages, {"role": "user", "content": question}]
         try:
-            answer = agent_loop(turn, ask_model, workspace_tools.handlers, trace)
+            definitions, handlers = workspace_tools.toolset()
+            answer = agent_loop(turn, ask_model, handlers, trace, tools=definitions)
         except RuntimeError as error:
             print(f"运行失败：{error}", file=sys.stderr)
             if not interactive:
@@ -104,7 +105,7 @@ def read_api_key(env_name, provider, config, parser):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="使用 DeepSeek 的本地终端编程 Agent")
+    parser = argparse.ArgumentParser(description="JARVIS 本地编程助手")
     parser.add_argument("question", nargs="?", help="执行一次任务，省略则进入交互模式")
     parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="工作区目录，默认是当前目录")
     providers = parser.add_mutually_exclusive_group()

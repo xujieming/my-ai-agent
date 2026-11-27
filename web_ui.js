@@ -20,6 +20,7 @@ let state = { workspaces: [], sessions: [] };
 let workspace, session, stream;
 let opening = 0;
 let refreshing = 0;
+let titleRefresh;
 let loading = false;
 let submitting = false;
 let connected = false;
@@ -217,7 +218,7 @@ function toolResult(result, call, expanded) {
   details.dataset.call = result.tool_use_id;
   details.open = expanded.has(result.tool_use_id);
   const title = node("summary");
-  const hint = call?.input?.path ?? call?.input?.command ?? "";
+  const hint = call?.input?.path ?? call?.input?.command ?? call?.input?.name ?? "";
   title.append(node("code", call?.name || "工具"), node("span", String(hint).slice(0, 160)));
   if (result.is_error) title.append(document.createTextNode(" · 未完成"));
   details.append(title);
@@ -293,6 +294,13 @@ async function refresh() {
   if (version !== refreshing) return;
   state = next;
   renderSidebar();
+  clearTimeout(titleRefresh);
+  if (state.namingPending) scheduleTitleRefresh();
+}
+
+function scheduleTitleRefresh() {
+  clearTimeout(titleRefresh);
+  titleRefresh = setTimeout(() => refresh().catch(() => {}), 800);
 }
 
 function closeSidebar() {
@@ -302,6 +310,7 @@ function closeSidebar() {
 
 async function openSession(id) {
   const version = ++opening;
+  const sidebarSnapshot = state;
   loading = true;
   controls();
   try {
@@ -312,6 +321,10 @@ async function openSession(id) {
     hideShellApproval();
     session = next;
     workspace = next.workspace;
+    if (state === sidebarSnapshot) {
+      const history = state.sessions.find((entry) => entry.id === next.id);
+      if (history) history.title = next.title;
+    }
     prompt.value = "";
     sessionStorage.setItem("activeSession", next.id);
     sessionStorage.setItem("activeWorkspace", next.workspace);
@@ -320,6 +333,7 @@ async function openSession(id) {
     showSessionStatus();
     closeSidebar();
     if (next.run) follow(id, next.run);
+    if (next.namingPending) scheduleTitleRefresh();
   } finally {
     if (version === opening) {
       loading = false;
