@@ -6,6 +6,8 @@ const conversation = $("conversation");
 const transcript = $("transcript");
 const prompt = $("prompt");
 const dialog = $("workspace-dialog");
+const shellMode = $("shell-mode");
+const shellApproval = $("shell-approval");
 let token = location.hash.slice(1);
 if (token) {
   sessionStorage.setItem("agentAccess", token);
@@ -21,6 +23,7 @@ let refreshing = 0;
 let loading = false;
 let submitting = false;
 let connected = false;
+let changingMode = false;
 
 async function request(path, body, options = {}) {
   const headers = { "X-Local-Token": token };
@@ -64,13 +67,19 @@ function showError(error) {
 function controls() {
   const running = Boolean(session?.run || stream);
   const busy = loading || submitting;
+  const needsRestart = connected && !Object.hasOwn(state, "shellModes");
   $("new-session").disabled = !connected || !workspace || submitting;
   $("add-workspace").disabled = !connected;
   $("compact").disabled = running || busy || !session?.messages?.length;
-  $("send").disabled = !connected || !workspace || running || busy;
-  prompt.disabled = !connected || !workspace || running || busy;
+  $("send").disabled = !connected || !workspace || running || busy || needsRestart;
+  prompt.disabled = $("send").disabled;
   $("stop").hidden = !running;
   $("stop").disabled = !session?.run;
+  $("shell-compatibility").hidden = !needsRestart;
+  shellMode.value = state.shellModes?.[workspace] || "ask";
+  shellMode.disabled = !connected || !workspace || loading || changingMode || needsRestart;
+  shellMode.hidden = needsRestart;
+  shellMode.classList.toggle("full-access", shellMode.value === "full");
 }
 
 function renderSidebar() {
@@ -211,7 +220,11 @@ function toolResult(result, call, expanded) {
   const hint = call?.input?.path ?? call?.input?.command ?? "";
   title.append(node("code", call?.name || "工具"), node("span", String(hint).slice(0, 160)));
   if (result.is_error) title.append(document.createTextNode(" · 未完成"));
-  details.append(title, node("pre", typeof result.content === "string" ? result.content : JSON.stringify(result.content, null, 2)));
+  details.append(title);
+  if (call?.name === "powershell" && typeof call.input?.command === "string") {
+    details.append(node("pre", visibleCommand(call.input.command), "shell-command"));
+  }
+  details.append(node("pre", typeof result.content === "string" ? result.content : JSON.stringify(result.content, null, 2)));
   return details;
 }
 
@@ -296,6 +309,7 @@ async function openSession(id) {
     if (version !== opening) return;
     stream?.controller.abort();
     stream = null;
+    hideShellApproval();
     session = next;
     workspace = next.workspace;
     prompt.value = "";
@@ -328,6 +342,7 @@ function showDraft(path) {
   loading = false;
   stream?.controller.abort();
   stream = null;
+  hideShellApproval();
   session = null;
   workspace = path;
   prompt.value = "";
@@ -374,6 +389,7 @@ async function deleteSession(item) {
 
 function follow(id, run) {
   stream?.controller.abort();
+  hideShellApproval();
   const watch = { id, run, controller: new AbortController(), offset: 0, live: null, pending: null };
   stream = watch;
   session.run = run;
@@ -391,6 +407,52 @@ function clearLive(watch) {
   watch.pending?.remove();
   watch.live = null;
   watch.pending = null;
+  hideShellApproval();
+}
+
+function hideShellApproval() {
+  shellApproval.hidden = true;
+  shellApproval.replaceChildren();
+  delete shellApproval.dataset.approval;
+}
+
+function visibleCommand(command) {
+  return command.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu,
+    (char) => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+function showShellCommand(watch, event) {
+  watch.pending?.remove();
+  watch.pending = null;
+  const command = node("pre", visibleCommand(event.command), "shell-command");
+  const context = node("div", event.workspace + " · 超时 " + event.timeout + " 秒", "shell-context");
+  if (!event.approval) {
+    const bottom = atBottom();
+    const label = event.mode === "assist" ? "PowerShell · 已自动批准" : "PowerShell · 完全访问权限";
+    watch.pending = node("div", undefined, "pending-tool");
+    watch.pending.append(node("div", label), context, command);
+    conversation.append(watch.pending);
+    setNotice("正在执行 PowerShell…");
+    if (bottom) scrollToBottom();
+    return;
+  }
+  const actions = node("div", undefined, "shell-approval-actions");
+  async function decide(allowed) {
+    for (const action of actions.children) action.disabled = true;
+    try {
+      await request("/sessions/" + watch.id + "/shell-approval",
+        { run: watch.run, approval: event.approval, allowed });
+    } catch (error) {
+      for (const action of actions.children) action.disabled = false;
+      if (stream === watch) showError(error);
+    }
+  }
+  actions.append(button("拒绝", "quiet-button", () => decide(false)),
+    button("批准本次", "send-button", () => decide(true)));
+  shellApproval.dataset.approval = event.approval;
+  shellApproval.replaceChildren(node("h2", "批准这条 PowerShell 命令？"), context, command, actions);
+  shellApproval.hidden = false;
+  setNotice("等待 PowerShell 审批…");
 }
 
 async function handleEvent(watch, event) {
@@ -405,10 +467,16 @@ async function handleEvent(watch, event) {
   } else if (event.type === "tool") {
     const bottom = atBottom();
     watch.pending?.remove();
-    watch.pending = node("div", "正在执行 " + event.name, "pending-tool");
+    const label = event.name === "powershell" ? "准备 PowerShell 命令" : "正在执行 " + event.name;
+    watch.pending = node("div", label, "pending-tool");
     conversation.append(watch.pending);
-    setNotice("正在执行 " + event.name + "…");
+    setNotice(label + "…");
     if (bottom) scrollToBottom();
+  } else if (event.type === "shell") {
+    showShellCommand(watch, event);
+  } else if (event.type === "shell_decision") {
+    if (shellApproval.dataset.approval === event.approval) hideShellApproval();
+    setNotice(event.allowed ? "已批准，正在执行 PowerShell…" : "已拒绝这条 PowerShell 命令。");
   } else if (event.type === "reset") {
     clearLive(watch);
     setNotice(event.detail);
@@ -516,6 +584,27 @@ $("stop").addEventListener("click", async () => {
   } catch (error) {
     controls();
     showError(error);
+  }
+});
+shellMode.addEventListener("change", async () => {
+  const mode = shellMode.value;
+  const path = workspace;
+  const confirmed = mode === "full" && window.confirm(
+    "启用后，当前工作区的 PowerShell 命令会以你的账户权限直接运行，包括访问工作区外文件和联网。确定启用？");
+  if (mode === "full" && !confirmed) {
+    controls();
+    return;
+  }
+  changingMode = true;
+  controls();
+  try {
+    await request("/workspaces/shell-mode", { workspace: path, mode, confirmed });
+    await refresh();
+  } catch (error) {
+    showError(error);
+  } finally {
+    changingMode = false;
+    controls();
   }
 });
 $("add-workspace").addEventListener("click", () => {

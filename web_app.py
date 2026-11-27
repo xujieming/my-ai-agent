@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 from secrets import compare_digest, token_urlsafe
 import sqlite3
 from threading import Condition, Lock, Thread, Timer
@@ -23,6 +24,9 @@ ASSETS = Path(__file__).resolve().parent
 STATIC = {"/": ("web_ui.html", "text/html"), "/style.css": ("web_ui.css", "text/css"),
           "/app.js": ("web_ui.js", "text/javascript")}
 POLICY = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+SHELL_MODES = ("ask", "assist", "full")
+READ_ONLY_SHELL = re.compile(r"(?:Get-Location|Get-ChildItem(?:[ \t]+-(?:Name|File|Directory|Force))?)",
+                             re.IGNORECASE | re.ASCII)
 
 
 class Conflict(Exception):
@@ -37,6 +41,8 @@ class Run:
         self.events = []
         self.done = False
         self.changed = Condition()
+        self.approval_id = None
+        self.approval_allowed = None
 
     def emit(self, kind, **fields):
         with self.changed:
@@ -50,6 +56,37 @@ class Run:
             self.changed.wait_for(lambda: len(self.events) > offset or self.done, timeout=5)
             return self.events[offset:], self.done
 
+    def review_shell(self, command, timeout, mode):
+        auto = mode == "full" or (mode == "assist" and READ_ONLY_SHELL.fullmatch(command.strip(" \t")))
+        with self.changed:
+            self.cancel.check()
+            self.approval_id = None if auto else uuid4().hex
+            self.emit("shell", command=command, timeout=timeout, mode=mode,
+                      workspace=str(self.workspace), approval=self.approval_id)
+            if auto:
+                return
+            try:
+                self.changed.wait_for(lambda: self.approval_allowed is not None or self.cancel.event.is_set())
+                self.cancel.check()
+                if not self.approval_allowed:
+                    raise ValueError("用户拒绝执行这条 PowerShell 命令。")
+            finally:
+                self.approval_id = None
+                self.approval_allowed = None
+
+    def decide_shell(self, approval, allowed):
+        with self.changed:
+            if (self.approval_id is None or self.approval_id != approval or
+                    self.approval_allowed is not None or self.cancel.event.is_set()):
+                raise Conflict("这条审批已处理或已失效。")
+            self.approval_allowed = allowed
+            self.emit("shell_decision", approval=approval, allowed=allowed)
+
+    def stop(self):
+        self.cancel.cancel()
+        with self.changed:
+            self.changed.notify_all()
+
 
 class WebAgent:
     def __init__(self, store, workspace, ask_model, config_path, model_id):
@@ -60,8 +97,25 @@ class WebAgent:
         self.model_id = model_id
         self.token = token_urlsafe(32)
         self.runs = {}
+        self.shell_modes = {}
         self.lock = Lock()
         self.closing = False
+
+    def state(self):
+        with self.lock:
+            modes = self.shell_modes.copy()
+        return {**self.store.list(), "defaultWorkspace": self.default_workspace,
+                "model": self.model_id, "shellModes": modes}
+
+    def set_shell_mode(self, workspace, mode, confirmed):
+        if not isinstance(workspace, str) or mode not in SHELL_MODES:
+            raise ValueError("请选择有效的工作区和 PowerShell 审批模式。")
+        if mode == "full" and confirmed is not True:
+            raise ValueError("请确认启用完全访问权限。")
+        if not any(item["path"] == workspace for item in self.store.list()["workspaces"]):
+            raise KeyError("找不到此工作区。")
+        with self.lock:
+            self.shell_modes[workspace] = mode
 
     def session_view(self, session_id):
         with self.lock:
@@ -124,11 +178,16 @@ class WebAgent:
             save()
             run.emit("checkpoint")
 
+        def review_shell(command, timeout):
+            with self.lock:
+                mode = self.shell_modes.get(session["workspace"], "ask")
+            run.review_shell(command, timeout, mode)
+
         try:
             if compact:
                 compact_context(session, self.ask_model, run.emit, run.cancel, save, force=True)
             else:
-                tools = WorkspaceTools(run.workspace, self.config_path, run.cancel)
+                tools = WorkspaceTools(run.workspace, self.config_path, run.cancel, review_shell=review_shell)
                 agent_loop(session["messages"], self.ask_model, tools.handlers, emit=run.emit,
                            cancel=run.cancel, prepare=prepare, checkpoint=checkpoint)
             run.cancel.check()
@@ -160,7 +219,7 @@ class WebAgent:
             self.closing = True
             runs = [run for run in self.runs.values() if not run.done]
         for run in runs:
-            run.cancel.cancel()
+            run.stop()
         deadline = monotonic() + 5
         for run in runs:
             with run.changed:
@@ -229,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
         app = self.server.app
         path = parsed.path.split("/")[1:]
         if self.command == "GET" and path == ["api", "state"]:
-            self.json_response({**app.store.list(), "defaultWorkspace": app.default_workspace, "model": app.model_id})
+            self.json_response(app.state())
         elif self.command == "POST" and path == ["api", "workspaces"]:
             path_value = self.body().get("path")
             if not isinstance(path_value, str) or not path_value.strip():
@@ -241,6 +300,10 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(workspace, str) or not workspace or not isinstance(alias, str) or len(alias) > 80:
                 raise ValueError("别名最多为 80 个字符。")
             app.store.set_workspace_alias(workspace, alias.strip())
+            self.json_response({"ok": True})
+        elif self.command == "POST" and path == ["api", "workspaces", "shell-mode"]:
+            body = self.body()
+            app.set_shell_mode(body.get("workspace"), body.get("mode"), body.get("confirmed"))
             self.json_response({"ok": True})
         elif self.command == "POST" and path == ["api", "sessions"]:
             body = self.body()
@@ -268,7 +331,14 @@ class Handler(BaseHTTPRequestHandler):
         elif self.command == "POST" and action == ["compact"]:
             self.json_response(app.start(None, session_id=session_id, compact=True), 202)
         elif self.command == "POST" and action == ["cancel"]:
-            app.get_run(session_id, self.body().get("run")).cancel.cancel()
+            app.get_run(session_id, self.body().get("run")).stop()
+            self.json_response({"ok": True})
+        elif self.command == "POST" and action == ["shell-approval"]:
+            body = self.body()
+            allowed = body.get("allowed")
+            if type(allowed) is not bool:
+                raise ValueError("请选择批准或拒绝这条命令。")
+            app.get_run(session_id, body.get("run")).decide_shell(body.get("approval"), allowed)
             self.json_response({"ok": True})
         elif self.command == "GET" and action == ["events"]:
             run = app.get_run(session_id, query.get("run", [""])[0])

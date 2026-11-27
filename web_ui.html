@@ -24,10 +24,20 @@
     <div class="transcript" id="transcript" tabindex="0" aria-label="对话记录"><div class="conversation" id="conversation"></div></div>
     <div class="composer-area">
       <div class="notice" id="notice" role="status" hidden></div>
+      <div class="notice error" id="shell-compatibility" role="alert" hidden>当前服务还未加载 PowerShell 审批。请重启本机服务，并用启动时显示的新地址打开。重启前暂停发送任务。</div>
+      <section id="shell-approval" class="shell-approval" aria-label="PowerShell 命令审批" hidden></section>
       <form id="composer" class="composer">
         <label class="sr-only" for="prompt">任务</label>
         <textarea id="prompt" rows="2" placeholder="输入任务，Enter 发送，Shift + Enter 换行" required disabled></textarea>
-        <div class="composer-footer"><span class="model" id="model"></span><div class="actions">
+        <div class="composer-footer"><div class="composer-meta">
+          <label class="sr-only" for="shell-mode">PowerShell 审批模式</label>
+          <select id="shell-mode" class="shell-mode" title="当前工作区的 PowerShell 审批模式" disabled>
+            <option value="ask">请求批准</option>
+            <option value="assist">帮我批准</option>
+            <option value="full">完全访问权限</option>
+          </select>
+          <span class="model" id="model"></span>
+        </div><div class="actions">
           <button id="stop" class="stop-button" type="button" hidden>■ 停止</button>
           <button id="send" class="send-button" type="submit" disabled>发送</button>
         </div></div>

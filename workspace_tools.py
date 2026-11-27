@@ -58,10 +58,11 @@ TOOLS = [
 
 
 class WorkspaceTools:
-    def __init__(self, workspace, config_path, cancel=None):
+    def __init__(self, workspace, config_path, cancel=None, *, review_shell=None):
         self.workspace = workspace
         self.config_path = config_path.resolve()
         self.cancel = cancel
+        self.review_shell = review_shell
         self.handlers = {
             "read": self.read,
             "write": self.write,
@@ -159,6 +160,10 @@ class WorkspaceTools:
             "exit 0\n"
         )
         encoded = base64.b64encode(wrapper.encode("utf-16-le")).decode("ascii")
+        if self.review_shell:
+            self.review_shell(command, timeout_seconds)
+        if self.cancel:
+            self.cancel.check()
         # File-based capture keeps command output from growing the agent's memory.
         with TemporaryFile() as output:
             with subprocess.Popen(
